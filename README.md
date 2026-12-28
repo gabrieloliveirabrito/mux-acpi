@@ -253,6 +253,27 @@ sem argumentos; o módulo lê a variável do ambiente do GRUB e grava
 automaticamente somente se houver diferença, sem reiniciar. No primeiro boot
 ele grava e continua; reinicie novamente para o POST aplicar o novo modo.
 
+#### Hook GRUB (preserva entradas após GRUB Customizer)
+
+O GRUB Customizer regenera o `grub.cfg` e seus scripts proxificados a cada
+salvamento, o que apaga as linhas MUX editadas manualmente. Para evitar isso,
+o instalador também cria `/etc/grub.d/41_muxacpi`, um hook que emite as
+entradas de troca de modo (`Modo Híbrido`, `GPU Dedicada`, `GPU Integrada`)
+em todo `grub-mkconfig`. Como esse arquivo não é gerenciado pelo GRUB
+Customizer, as entradas sobrevivem às atualizações.
+
+```bash
+sudo ./grub/install-grub.sh --install          # instala também o hook
+sudo grub-mkconfig -o /boot/grub/grub.cfg       # regenera com as entradas MUX
+```
+
+O hook é fail-open: se `muxacpi.mod` não estiver instalado, não emite nada e
+o boot segue normalmente. Para remover tudo (módulo, bloco e hook):
+
+```bash
+sudo ./grub/install-grub.sh --uninstall
+```
+
 Observações:
 - O caminho padrão é `/boot/grub`; use `GRUB_PREFIX=...` se o seu prefixo for outro.
 - Em Secure Boot com verificação de módulos GRUB, o `muxacpi.mod` precisa estar

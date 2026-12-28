@@ -17,6 +17,9 @@
 #          muxacpi
 #        fi
 #        # <<< MUXACPI <<<
+#   4) instala um hook em /etc/grub.d/41_muxacpi que regenera as entradas
+#      MUX (Modo Híbrido, GPU Dedicada, GPU Integrada) em todo grub-mkconfig,
+#      preservando-as após atualizações do GRUB Customizer.
 #
 # O módulo lê a variável de ambiente mux_mode do GRUB (definida pelo
 # grub.cfg). Lógica no boot:
@@ -42,6 +45,9 @@ CUSTOM="$GRUB_PREFIX/custom.cfg"
 MOD_NAME="muxacpi.mod"
 BEGIN_MARK="# >>> MUXACPI >>>"
 END_MARK="# <<< MUXACPI <<<"
+HOOK_NAME="41_muxacpi"
+HOOK_DEST="/etc/grub.d/$HOOK_NAME"
+HOOK_SRC="$ROOT/grub/muxacpi-grub-hook.sh"
 
 MODE="MsHybrid"
 ACTION=""
@@ -96,6 +102,11 @@ case "$ACTION" in
     echo "Bloco que será inserido (lê mux_mode do grub.cfg):"
     block
     echo
+    if [ -f "$HOOK_SRC" ]; then
+      echo "Hook GRUB que será instalado em $HOOK_DEST:"
+      cat "$HOOK_SRC"
+      echo
+    fi
     echo "Para instalar de verdade: sudo $0 --install [--mode ...]"
     ;;
   uninstall)
@@ -117,6 +128,8 @@ case "$ACTION" in
     fi
     rm -f "$MOD_DIR/$MOD_NAME"
     echo "Módulo removido de $MOD_DIR"
+    rm -f "$HOOK_DEST"
+    echo "Hook removido de $HOOK_DEST"
     ;;
   install)
     if [ "$(id -u)" -ne 0 ]; then echo "ERRO: --install requer root" >&2; exit 1; fi
@@ -152,5 +165,10 @@ case "$ACTION" in
     echo "Verifique se o grub.cfg carrega custom.cfg (bloco 41_custom)."
     echo "O fluxo automático grava no próximo boot e NÃO reinicia sozinho."
     echo "Se ele informar 'reboot necessário', reinicie mais uma vez para o POST aplicar."
+    if [ -f "$HOOK_SRC" ]; then
+      install -m 0755 "$HOOK_SRC" "$HOOK_DEST"
+      echo "Hook GRUB instalado em: $HOOK_DEST"
+      echo "Regenere o GRUB para incluir as entradas MUX: sudo grub-mkconfig -o $GRUB_PREFIX/grub.cfg"
+    fi
     ;;
 esac
