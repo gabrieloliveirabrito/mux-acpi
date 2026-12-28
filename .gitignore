@@ -1,0 +1,25 @@
+# Kernel module build artifacts
+*.o
+*.ko
+*.mod
+*.mod.c
+*.mod.o
+*.mod.S
+*.cmd
+*.order
+*.symvers
+modules.order
+Module.symvers
+src/.depcheck.mk
+src/..module-common.o
+src/.module-common.o
+
+# GRUB module build artifact
+grub/*.mod
+
+# Local editor/IDE state
+.vscode/
+compile_commands.json
+
+# External reference clone (not part of this project's build)
+external/

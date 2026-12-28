@@ -1,0 +1,107 @@
+================================================================================
+MUXACPI - ANÁLISE TÉCNICA ATUALIZADA (substitui a análise antiga)
+================================================================================
+
+ALVO
+----
+- Notebook: Daten Tecnologia Ltda / ESTELAR
+- Placa: Tongfang GM6PC5X
+- BIOS: N.1.02DAT00
+- GPUs: Intel Iris Xe 8086:a7a0 + NVIDIA RTX 4050 10de:28a1
+- Host de análise: kernel 7.4.0-2-cachyos; headers disponíveis para
+  7.4.0-6-cachyos (clang 23), 7.3.11-arch1-2 (gcc) e 6.18.68-1-cachyos-lts (gcc).
+
+ANÁLISE ACPI/WMI/EFI (tabelas em /tmp/opencode/acpi)
+-----------------------------------------------------
+- 24 tabelas (DSDT + SSDT1..23, incluindo dinâmicas) desmontadas com iasl.
+- MIFS novo (GUID B60BFB48-3E5B-49E4-A0E9-8CFFE1B3434B e evento
+  46C93E13-EE9B-4262-8488-563BCA757FEF): AUSENTE nas tabelas e em /sys/bus/wmi.
+- WMI Tongfang antigo ABBC0F6F-8EA1-11D1-00A0-C90629100000 está presente em
+  \_SB.AMW0 (_WDG). Métodos OEMG/IGPS/DGPS controlam energia/PCI do dGPU
+  (EC0.IGPS/EC0.DGPS), não são o seletor persistente de MUX.
+- EC real: \_SB.PC00.LPCB.EC0 (regiões ECMG/ECMP/ECXP). Existe também um H_EC
+  dummy que retorna zero e não deve ser usado.
+- O seletor de MUX é uma variável EFI (NVRAM) aplicada pelo BIOS no POST:
+    modo              UniWillVariable[0x62]   TpvSetup[0x01] (espelho opcional)
+    iGPU only         0x01                     0x01
+    dGPU only         0x02                     0x02
+    Dynamic/MsHybrid  0x04                     0x04
+- Neste notebook:
+    /sys/firmware/efi/efivars/UniWillVariable-9f33f85c-13ca-4fd1-9c4a-96217722c593
+      atributos = 0x7 (NV+BS+RT), dados = 180 bytes, byte [0x62] = 0x04 (Dynamic).
+    TpvSetup-1c3483d5-1e7e-4450-9806-dede002c974b NÃO existe.
+- Corroboração externa: HydroControl (gpumode.py / DESIGN.md §7.7) e
+  open-uniwill-cc (uwccd/nvram.py, OemDisplayMode em 0x62; settings.py usa
+  2=dGPU direto, 4=dinâmico). O BIOS aplica no POST => troca exige reboot.
+- O SSDT13 (NvDDS) e campos DPMF/MXDM são o switch de Advanced Optimus do
+  driver NVIDIA no Windows, não o modo persistente do BIOS/Linux.
+
+PROBLEMAS DA VERSÃO ANTIGA (REMOVIDOS)
+--------------------------------------
+- src/mux_ko.c antigo fazia ioremap fixo em 0x80000000 (endereço arbitrário,
+  risco de corrupção/crash), expunha /proc gravável sem validação e não
+  implementava o fluxo real de firmware/MUX.
+- CMakeLists.txt referenciava fontes/headers/map inexistentes.
+- src/amlcode.* não compilava (union com std::string, opcodeToString ausente,
+  parser AML falso); src/acpi_mux_ssdt.asl não compilava com iasl (sem
+  DefinitionBlock, _STA/_GPE duplicados, métodos indefinidos).
+- Makefiles com KVER fixo (7.3.10-arch1-1 inexistente), caminhos absolutos e
+  artefatos .ko obsoletos com vermagic divergente (6.18.68 / 7.3.10).
+- test_module.sh apontava módulo/caminho errados e dizia que GRUB carrega .ko
+  (falso: GRUB usa módulos .mod próprios via insmod).
+- CMake/build/bin/obj/release e binário mux_boot_controller antigos removidos.
+
+ENTREGAS ATUAIS
+---------------
+1) include/mux_protocol.h
+   Definições compartilhadas: GUIDs, offsets, tamanhos, atributos e valores.
+2) src/mux_ko.c -> src/mux_ko.ko (módulo Linux seguro)
+   - Parâmetros: mode=MsHybrid|dGPU|iGPU, aliases MsHybrid/dGPU/iGPU,
+     apply=0|1 (padrão 0 = somente leitura), auto_reboot=0|1 (padrão 0),
+     platform=auto|tongfang_uniwill.
+   - Lê UniWillVariable (180 bytes, attr 0x7, offset 0x62) e TpvSetup opcional
+     (11 bytes, attr 0x7, offset 0x01).
+   - Valida tamanho, atributos, valor conhecido e consistência do espelho.
+   - Só grava se apply=1 e valor atual != alvo; altera só o byte, preserva
+     atributos, faz rollback em erro e relê para verificar.
+   - Só chama orderly_reboot() (auto_reboot=1) após gravação+verificação
+     confirmadas; como o valor passa a coincidir, não há loop no boot seguinte.
+   - Qualquer falha é fail-open (retorna 0 e continua o boot).
+   - /proc/mux_state somente leitura para diagnóstico/teste.
+   - Compilado com sucesso para 7.4.0-6-cachyos, 7.3.11-arch1-2 e
+     6.18.68-1-cachyos-lts.
+3) grub/muxacpi_grub.c -> grub/muxacpi.mod (módulo nativo GRUB x86_64-efi)
+   - Comando: muxacpi [--mode=MsHybrid|dGPU|iGPU] [--apply] [--reboot]
+   - Mesma validação/rollback/leitura de volta; sem --apply é somente leitura.
+   - Só chama grub_reboot() após gravação verificada; no boot seguinte não grava
+     nem reinicia. Erros são fail-open.
+   - Compila com headers mínimos (grub/grub_min.h) e com headers oficiais do
+     GRUB (validado com GRUB 2.14 configurado); ABI confere com GRUB 2.16
+     instalado (símbolos exportados conferidos nos módulos existentes).
+   - grub/build.sh compila; grub/install-grub.sh instala/remove com backup em
+     /boot/grub/x86_64-efi/muxacpi.mod e bloco gerenciado em custom.cfg.
+4) Makefile / src/Makefile
+   - Build out-of-tree padrão; detecta kernel Clang e usa LLVM=1; sem caminhos
+     absolutos nem KVER fixo. Alvos: all, linux, grub, test, clean, help.
+5) test_module.sh
+   - build sem root; status = insmod read-only + /proc/mux_state + dmesg +
+     rmmod; apply = grava com apply=1 e auto_reboot=0. Verifica vermagic antes
+     de carregar. Nunca reinicia a máquina.
+6) README.md
+   - Instruções de build, teste, instalação no GRUB/Linux, recuperação pela
+     BIOS e guia de extensão para outros firmwares.
+
+PENDÊNCIAS / OBSERVAÇÕES
+------------------------
+- O kernel em execução neste host (7.4.0-2-cachyos) não tem
+  /lib/modules/7.4.0-2-cachyos/build instalado. O test_module.sh agora detecta
+  o vermagic divergente, extrai o pacote de headers correspondente do cache do
+  pacman (/var/cache/pacman/pkg/*headers*7.4.0-2*.pkg.tar.zst) para
+  /tmp/muxacpi-headers-<versão> e recompila para o kernel em execução, sem
+  alterar o sistema. O src/mux_ko.ko atual está compilado para 7.4.0-2-cachyos
+  (vermagic confere com o kernel em execução).
+- O teste de execução real via insmod/GRUB não foi executado neste ambiente
+  (sem root/sem reboot); a validação feita foi de compilação, formato ELF e
+  conferência da ABI/símbolos. O modo read-only pode ser testado com
+  `sudo ./test_module.sh status`.
+- external/acpica (~232 MB) permanece no diretório, mas não é usado pelo build.
