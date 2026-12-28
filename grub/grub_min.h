@@ -58,6 +58,7 @@ grub_efi_status_t grub_efi_get_variable_with_attributes(
 grub_err_t grub_efi_set_variable_with_attributes(
 	const char *var, const grub_guid_t *guid, void *data,
 	grub_size_t datasize, grub_efi_uint32_t attributes);
+char *grub_env_get(const char *name);
 
 #define GRUB_MOD_LICENSE(license) \
 	static const char grub_module_license[] \

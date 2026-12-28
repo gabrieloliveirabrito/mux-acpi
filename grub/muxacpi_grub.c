@@ -4,18 +4,24 @@
  * Reads and optionally sets the Tongfang/UniWill firmware GPU mode variable
  * (see ../include/mux_protocol.h).  It runs inside GRUB before Linux starts.
  *
- * Installation/boot flow:
- *   insmod muxacpi
- *   muxacpi --mode=MsHybrid --apply --reboot
+ * Installation/boot flow (recomendado):
+ *   1. Em grub.cfg (ou custom.cfg), defina o alvo:
+ *        set mux_mode=dGPU          # ou MsHybrid, iGPU
+ *   2. Carregue e rode o módulo:
+ *        insmod muxacpi
+ *        muxacpi
  *
- * - If the firmware state already matches, nothing is written and GRUB
- *   continues normally (no reboot).
- * - If it differs and --apply is given, both variables (primary + optional
- *   mirror) are written and verified.  With --reboot, grub_reboot() resets the
- *   machine once; on the next boot the state matches and GRUB continues.
- * - Any error/unsupported layout is fail-open: a message is printed and
- *   GRUB continues booting (never blocks boot, never loops).
- * - Without --apply the command is read-only (dry-run).
+ * - Se não houver UEFI, MUX variável ou layout não suportado: segue o boot
+ *   sem alterações (fail-open).
+ * - Se o modo atual já for igual a mux_mode: segue o boot sem gravar.
+ * - Se o modo atual for diferente: grava, verifica e aguarda um reboot manual.
+ *   O reinício automático só ocorre com --reboot explícito; no próximo boot o
+ *   valor já confere → não grava nem reinicia (sem bootloop).
+ * - Qualquer erro: mensagem e segue o boot (nunca trava, nunca faz loop).
+ * - Sem mux_mode definido: modo somente-leitura (mostra o estado atual).
+ *
+ * Uso manual (teste):
+ *   muxacpi [--mode=MsHybrid|dGPU|iGPU] [--apply] [--reboot] [--no-reboot]
  *
  * Only exported GRUB symbols are used so the module loads with stock GRUB.
  */
@@ -289,16 +295,19 @@ static int verify_var(const struct mux_var *var, unsigned char expected)
 
 static void print_usage(void)
 {
-	grub_printf("Usage: muxacpi [--mode=MsHybrid|dGPU|iGPU] [--apply] [--reboot]\n");
-	grub_printf("  Read-only unless --apply is given. --reboot resets only after a verified write.\n");
+	grub_printf("Usage: muxacpi [--mode=MsHybrid|dGPU|iGPU] [--apply] [--reboot] [--no-reboot]\n");
+	grub_printf("  Sem mux_mode no grub.cfg: somente leitura (mostra o estado atual).\n");
+	grub_printf("  Com set mux_mode=<modo> no grub.cfg: grava se houver diferença; NÃO reinicia.\n");
+	grub_printf("  --apply: permite gravação. --reboot: reinicia na hora, interrompendo o boot.\n");
 }
 
 static grub_err_t grub_cmd_muxacpi(grub_command_t cmd __attribute__((unused)),
-				   int argc, char **argv)
+                                   int argc, char **argv)
 {
-	const char *mode_str = "MsHybrid";
+	const char *mode_str = 0;
 	unsigned char target;
 	int do_apply = 0, do_reboot = 0;
+	int from_env = 0;
 	int i;
 	struct mux_snap primary, mirror;
 	unsigned char cur, mirror_cur;
@@ -329,10 +338,46 @@ static grub_err_t grub_cmd_muxacpi(grub_command_t cmd __attribute__((unused)),
 		}
 	}
 
+	/* Sem --mode: ler o alvo da variável de ambiente do GRUB (grub.cfg).
+	 * Ex.: set mux_mode=dGPU   (ou MsHybrid, iGPU)
+	 * Quando vem de grub.cfg, grava se houver diferença, sem reiniciar
+	 * automaticamente (fail-open, sem bootloop). Use --reboot se quiser. */
+	if (!mode_str) {
+		char *env_val = grub_env_get("mux_mode");
+		if (env_val && *env_val) {
+			mode_str = env_val;
+			from_env = 1;
+		}
+	}
+
+	/* Nenhum modo informado: apenas mostra o estado atual e segue o boot. */
+	if (!mode_str) {
+		primary.data = 0;
+		primary.present = 0;
+		rc = read_var(&uniwill_var, &primary);
+		if (rc == MUX_OK && primary.present) {
+			cur = primary.data[uniwill_var.offset];
+			grub_printf("muxacpi: current=%s (0x%x); sem mux_mode no grub.cfg\n",
+					mode_valid(cur) ? mode_name(cur) : "unknown", cur);
+		} else {
+			grub_printf("muxacpi: MUX indisponível; seguindo o boot\n");
+		}
+		free_snap(&primary);
+		return GRUB_ERR_NONE;
+	}
+
 	if (parse_mode(mode_str, &target)) {
-		grub_printf("muxacpi: invalid mode '%s' (use MsHybrid, dGPU or iGPU)\n",
+		grub_printf("muxacpi: modo inválido '%s' (use MsHybrid, dGPU ou iGPU)\n",
 			    mode_str);
 		return GRUB_ERR_NONE;
+	}
+
+	/* Vindo do grub.cfg: aplicar (gravar) se houver diferença, mas nunca
+	 * reiniciar automaticamente. Um grub_reboot() aqui pode interromper o
+	 * boot/menu antes do sistema carregar; por isso o fluxo automático só
+	 * grava. Use --reboot explícito quando quiser reiniciar. */
+	if (from_env) {
+		do_apply = 1;
 	}
 
 	primary.data = 0;
@@ -342,7 +387,7 @@ static grub_err_t grub_cmd_muxacpi(grub_command_t cmd __attribute__((unused)),
 
 	rc = read_var(&uniwill_var, &primary);
 	if (rc != MUX_OK) {
-		grub_printf("muxacpi: %s unavailable/unsupported; no changes\n",
+		grub_printf("muxacpi: %s indisponível/sem suporte; sem alterações\n",
 			    uniwill_var.label);
 		free_snap(&primary);
 		return GRUB_ERR_NONE;
@@ -353,7 +398,7 @@ static grub_err_t grub_cmd_muxacpi(grub_command_t cmd __attribute__((unused)),
 		    mode_name(cur), cur, mode_name(target), target);
 
 	if (!mode_valid(cur)) {
-		grub_printf("muxacpi: stored value 0x%x is not a known mode; refusing to write\n",
+		grub_printf("muxacpi: valor armazenado 0x%x não é um modo conhecido; recusando gravação\n",
 			    cur);
 		free_snap(&primary);
 		return GRUB_ERR_NONE;
@@ -361,7 +406,7 @@ static grub_err_t grub_cmd_muxacpi(grub_command_t cmd __attribute__((unused)),
 
 	rc = read_var(&tpv_var, &mirror);
 	if (rc != MUX_OK && rc != MUX_ABSENT) {
-		grub_printf("muxacpi: mirror %s unreadable; refusing to write\n",
+		grub_printf("muxacpi: espelho %s não legível; recusando gravação\n",
 			    tpv_var.label);
 		free_snap(&primary);
 		free_snap(&mirror);
@@ -371,42 +416,42 @@ static grub_err_t grub_cmd_muxacpi(grub_command_t cmd __attribute__((unused)),
 	if (mirror.present) {
 		mirror_cur = mirror.data[tpv_var.offset];
 		if (!mode_valid(mirror_cur) || mirror_cur != cur) {
-			grub_printf("muxacpi: %s disagrees with %s (primary=0x%x mirror=0x%x); "
-				    "refusing - resync in BIOS setup\n",
+			grub_printf("muxacpi: %s diverge de %s (primário=0x%x espelho=0x%x); "
+				    "recusando - resincronize na BIOS setup\n",
 				    tpv_var.label, uniwill_var.label, cur, mirror_cur);
 			free_snap(&primary);
 			free_snap(&mirror);
 			return GRUB_ERR_NONE;
 		}
-		grub_printf("muxacpi: mirror %s present (0x%x)\n",
+		grub_printf("muxacpi: espelho %s presente (0x%x)\n",
 			    tpv_var.label, mirror_cur);
 	} else {
-		grub_printf("muxacpi: mirror %s absent; using %s only\n",
+		grub_printf("muxacpi: espelho %s ausente; usando apenas %s\n",
 			    tpv_var.label, uniwill_var.label);
 	}
 
 	if (cur == target) {
-		grub_printf("muxacpi: already in requested mode; no write, no reboot\n");
+		grub_printf("muxacpi: já está no modo solicitado; sem gravação, sem reboot\n");
 		free_snap(&primary);
 		free_snap(&mirror);
 		return GRUB_ERR_NONE;
 	}
 
 	if (!do_apply) {
-		grub_printf("muxacpi: dry-run; pass --apply to write (also --reboot to reset)\n");
+		grub_printf("muxacpi: dry-run; passe --apply para gravar (também --reboot para resetar)\n");
 		free_snap(&primary);
 		free_snap(&mirror);
 		return GRUB_ERR_NONE;
 	}
 
 	if (write_var(&uniwill_var, &primary, target)) {
-		grub_printf("muxacpi: failed to write primary; no reboot\n");
+		grub_printf("muxacpi: falha ao gravar primário; sem reboot\n");
 		free_snap(&primary);
 		free_snap(&mirror);
 		return GRUB_ERR_NONE;
 	}
 	if (mirror.present && write_var(&tpv_var, &mirror, target)) {
-		grub_printf("muxacpi: mirror write failed; rolling back primary\n");
+		grub_printf("muxacpi: gravação do espelho falhou; fazendo rollback do primário\n");
 		write_var(&uniwill_var, &primary, cur);
 		free_snap(&primary);
 		free_snap(&mirror);
@@ -415,7 +460,7 @@ static grub_err_t grub_cmd_muxacpi(grub_command_t cmd __attribute__((unused)),
 
 	if (verify_var(&uniwill_var, target) ||
 	    (mirror.present && verify_var(&tpv_var, target))) {
-		grub_printf("muxacpi: verification failed; rolling back\n");
+		grub_printf("muxacpi: verificação falhou; fazendo rollback\n");
 		write_var(&uniwill_var, &primary, cur);
 		if (mirror.present)
 			write_var(&tpv_var, &mirror, cur);
@@ -424,14 +469,18 @@ static grub_err_t grub_cmd_muxacpi(grub_command_t cmd __attribute__((unused)),
 		return GRUB_ERR_NONE;
 	}
 
-	grub_printf("muxacpi: stored %s (0x%x); reboot required\n",
-		    mode_name(target), target);
+	if (from_env)
+		grub_printf("muxacpi: armazenado %s (0x%x); reboot necessário (não reinicia automaticamente)\n",
+			    mode_name(target), target);
+	else
+		grub_printf("muxacpi: armazenado %s (0x%x); reboot necessário\n",
+			    mode_name(target), target);
 
 	free_snap(&primary);
 	free_snap(&mirror);
 
 	if (do_reboot) {
-		grub_printf("muxacpi: rebooting now to apply mode\n");
+		grub_printf("muxacpi: reiniciando para aplicar o modo\n");
 		grub_reboot();
 	}
 	return GRUB_ERR_NONE;
