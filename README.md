@@ -177,19 +177,45 @@ então só precisa de `gcc`/`binutils`. Validado nos dois modos de compilação
 
 ### Comando no GRUB
 
-```text
-muxacpi [--mode=MsHybrid|dGPU|iGPU] [--apply] [--reboot]
+O módulo expõe o comando `muxacpi`. Há duas formas de usar:
+
+#### Via grub.cfg (recomendado — automático)
+
+Defina o alvo no `grub.cfg` (ou `custom.cfg`) antes de carregar o módulo:
+
+```grub
+set mux_mode=dGPU          # ou MsHybrid, iGPU
+if insmod muxacpi; then
+  muxacpi
+fi
 ```
 
-- Sem `--apply`: **somente leitura** (mostra estado atual/alvo e não grava).
-- Com `--apply`: grava `UniWillVariable` e o espelho `TpvSetup` se existir,
-  valida layout/atributos/consistência, relê para verificar e faz rollback se
-  necessário.
-- Com `--apply --reboot`: só chama `grub_reboot()` **após gravação e leitura de
-  volta confirmadas**. No próximo boot o valor coincide → o comando não grava e
-  não reinicia; o GRUB segue para o Linux.
-- Qualquer erro/plataforma desconhecida → mensagem e retorno normal (fail-open),
-  sem travar o boot.
+Lógica no boot:
+- Sem UEFI, sem variável MUX ou layout não suportado → segue o boot (fail-open).
+- Modo atual igual a `mux_mode` → segue o boot, sem gravar nem reiniciar.
+- Modo atual diferente → grava a variável UEFI e verifica a leitura de volta,
+  mas NÃO reinicia automaticamente. No próximo boot o valor já confere → não
+  grava nem reinicia (sem bootloop).
+- Qualquer erro → segue o boot (nunca trava, nunca faz loop).
+
+Sem `mux_mode` definido, o comando é somente-leitura (mostra o estado atual).
+
+> Por que não há reboot automático: `grub_reboot()` chamado no script do GRUB
+> reinicia na hora, antes de você escolher a entrada no menu. O fluxo automático
+> grava e deixa o boot seguir; reinicie manualmente quando quiser aplicar. Se
+> quiser reboot automático depois do boot do Linux, use o módulo Linux com
+> `auto_reboot=1` (com o GRUB em modo somente-leitura, sem `mux_mode`).
+
+#### Uso manual (teste)
+
+```text
+muxacpi [--mode=MsHybrid|dGPU|iGPU] [--apply] [--reboot] [--no-reboot]
+```
+
+- Sem `--apply`: somente leitura (não grava).
+- Com `--apply --reboot`: grava e reinicia apenas após verificação bem-sucedida.
+  Como o reboot acontece na hora, use `--reboot` apenas se quiser interromper o
+  boot atual; no fluxo automático ele não é usado.
 
 ### Instalação no GRUB
 
@@ -201,32 +227,40 @@ Fluxo manual (recomendado revisar antes):
 
 ```grub
 # >>> MUXACPI >>>
+set mux_mode=MsHybrid
 if insmod muxacpi; then
-  muxacpi --mode=MsHybrid --apply --reboot
+  muxacpi
 fi
 # <<< MUXACPI <<<
 ```
 
 O `if insmod ...` evita quebrar o boot se o módulo não estiver disponível (ex.:
 Secure Boot recusando módulo não assinado). Para testar primeiro em modo
-read-only, use `muxacpi --mode=MsHybrid` (sem `--apply`).
+read-only, não defina `mux_mode` ou use `muxacpi --mode=MsHybrid` (sem
+`--apply`).
 
 Há um instalador auxiliar com backup e bloco gerenciado:
 
 ```bash
 ./grub/install-grub.sh --print                 # mostra o que será feito
-sudo ./grub/install-grub.sh --install          # read-only no boot
-sudo ./grub/install-grub.sh --install --apply --reboot
+sudo ./grub/install-grub.sh --install          # instala com modo padrão (MsHybrid)
+sudo ./grub/install-grub.sh --install --mode dGPU   # instala com modo dGPU
 sudo ./grub/install-grub.sh --uninstall
 ```
+
+O instalador escreve `set mux_mode=<MODO>` no `custom.cfg` e chama `muxacpi`
+sem argumentos; o módulo lê a variável do ambiente do GRUB e grava
+automaticamente somente se houver diferença, sem reiniciar. No primeiro boot
+ele grava e continua; reinicie novamente para o POST aplicar o novo modo.
 
 Observações:
 - O caminho padrão é `/boot/grub`; use `GRUB_PREFIX=...` se o seu prefixo for outro.
 - Em Secure Boot com verificação de módulos GRUB, o `muxacpi.mod` precisa estar
   embutido/assinado conforme o esquema da sua distro (ou use a variante via módulo
   Linux depois do boot).
-- Como o BIOS aplica o byte no POST, gravar dentro do GRUB e reiniciar uma vez é o
-  caminho mais cedo possível para o novo modo valer já no boot seguinte.
+- Como o BIOS aplica o byte no POST, o novo modo só vale depois de um reboot.
+  O fluxo do GRUB grava sem reiniciar (para não interromper a seleção); depois
+  de um boot em que ele gravou, reinicie mais uma vez para o POST aplicar.
 
 ### Recuperação
 
